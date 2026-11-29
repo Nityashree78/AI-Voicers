@@ -37,6 +37,7 @@ textarea{width:100%;height:80px;border:2px solid #E9D5FF;border-radius:12px;padd
 #welcome .tap{font-size:16px;font-weight:bold;color:#6B21A8}
 @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(236,72,153,.5)}70%{box-shadow:0 0 0 28px rgba(236,72,153,0)}100%{box-shadow:0 0 0 0 rgba(236,72,153,0)}}
 #listenBar{display:none;background:#FEF3C7;border:2px solid #FDE68A;color:#92400E;border-radius:12px;padding:10px;margin-top:10px;text-align:center;font-weight:bold;font-size:14px}
+#dbg{background:#111827;color:#A7F3D0;font-family:monospace;font-size:11px;line-height:1.5;padding:10px;border-radius:10px;margin-top:10px;white-space:pre-wrap;word-break:break-word;max-height:160px;overflow:auto}
 </style>
 </head>
 <body>
@@ -75,6 +76,8 @@ textarea{width:100%;height:80px;border:2px solid #E9D5FF;border-radius:12px;padd
 <div id="listenBar">🎧 ಕೇಳುತ್ತಿದ್ದೇನೆ... ಈಗ ಮಾತನಾಡಿ</div>
 <button class="btn mic" onclick="startVoice()">🎤 ಕನ್ನಡದಲ್ಲಿ ಹೇಳಿ</button>
 <div class="hint">👆 ಮೈಕ್ ಒತ್ತಿ ಮಾತನಾಡಿ - ತಾನಾಗಿಯೇ ಸಲ್ಲಿಕೆ ಆಗುತ್ತದೆ</div>
+<button class="btn listen" onclick="testVoice()">🔧 ಧ್ವನಿ ಪರೀಕ್ಷೆ (Test voice)</button>
+<div id="dbg">Log:</div>
 <button class="btn listen" onclick="speakText()">🔊 ಕೇಳಿ</button>
 <button class="btn submit" onclick="submitComplaint()">✅ ದೂರು ಸಲ್ಲಿಸಿ</button>
 </div>
@@ -100,14 +103,32 @@ try { complaints = JSON.parse(localStorage.getItem('civic') || '[]'); } catch(e)
 render();
 
 /* =====================================================
-   KANNADA VOICE ENGINE (3 fallbacks)
+   KANNADA VOICE ENGINE (5 fallbacks)
    1) Kannada voice installed on the phone
-   2) Google online Kannada voice
-   3) Browser default voice with kn-IN tag
+   2-4) Google online Kannada voice (3 different links)
+   5) Browser default voice with kn-IN tag
    ===================================================== */
 let voices = [];
 let currentAudio = null;
 let speakToken = 0;
+
+function log(m){
+  const d = document.getElementById('dbg');
+  if (d) { d.textContent += '\n' + m; d.scrollTop = d.scrollHeight; }
+}
+function checkEnvironment(){
+  const ua = navigator.userAgent || '';
+  log('Browser: ' + ua.slice(0,90));
+  log('speechSynthesis: ' + (!!window.speechSynthesis) + ' | speechRecognition: ' + (!!(window.SpeechRecognition||window.webkitSpeechRecognition)));
+  log('Secure page (https): ' + window.isSecureContext + ' | protocol: ' + location.protocol);
+  let bad = '';
+  if (window.self !== window.top) bad = 'ಈ ಪುಟ ಇನ್ನೊಂದು ಪುಟದ ಒಳಗೆ (preview) ತೆರೆದಿದೆ';
+  else if (/FBAN|FBAV|Instagram|WhatsApp|Telegram|Line\/|; wv\)|MiuiBrowser|UCBrowser/i.test(ua)) bad = 'ನೀವು ಆ್ಯಪ್‌ನ ಒಳಗಿನ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ತೆರೆದಿದ್ದೀರಿ';
+  if (bad) {
+    setEngine('⚠️ ' + bad + '. ಲಿಂಕ್ ಅನ್ನು ಕಾಪಿ ಮಾಡಿ Google Chrome ನಲ್ಲಿ ತೆರೆಯಿರಿ. (Open this link in Chrome app)', false);
+    log('PROBLEM: ' + bad);
+  }
+}
 
 function loadVoices(){
   voices = window.speechSynthesis ? speechSynthesis.getVoices() : [];
@@ -169,13 +190,14 @@ function showCaption(t){
 // Engine 1: voice installed on the phone
 function engineDevice(chunks, token, onEnd, onFail){
   const voice = getKannadaVoice();
+  log('voices on phone: ' + voices.length + ' | Kannada voice: ' + (voice ? voice.name : 'NONE'));
   if (!window.speechSynthesis || !voice) return onFail();
   let started = false, failed = false;
   const fail = () => { if (failed || started) return; failed = true; speechSynthesis.cancel(); onFail(); };
   chunks.forEach((c, idx) => {
     const u = new SpeechSynthesisUtterance(c);
     u.voice = voice; u.lang = 'kn-IN'; u.rate = 0.9; u.pitch = 1;
-    if (idx === 0) { u.onstart = () => { started = true; setEngine('✅ ಫೋನ್‌ನ ಕನ್ನಡ ಧ್ವನಿ ಬಳಕೆಯಲ್ಲಿದೆ', true); }; u.onerror = fail; }
+    if (idx === 0) { u.onstart = () => { started = true; setEngine('✅ ಫೋನ್‌ನ ಕನ್ನಡ ಧ್ವನಿ ಬಳಕೆಯಲ್ಲಿದೆ', true); }; u.onerror = ev => { log('phone-voice error: ' + (ev && ev.error)); fail(); }; }
     if (idx === chunks.length - 1) {
       u.onend = () => { if (token === speakToken && onEnd) onEnd(); };
       if (idx !== 0) u.onerror = u.onend;
@@ -186,14 +208,14 @@ function engineDevice(chunks, token, onEnd, onFail){
 }
 
 // Engine 2: Google online Kannada voice
-function engineOnline(chunks, token, onEnd, onFail){
+function makeOnline(label, build){ return function(chunks, token, onEnd, onFail){
   let i = 0;
   function next(){
     if (token !== speakToken) return;
     if (i >= chunks.length) { if (onEnd) onEnd(); return; }
     const a = new Audio();
     a.referrerPolicy = 'no-referrer';
-    a.src = 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=kn&q=' + encodeURIComponent(chunks[i]);
+    a.src = build(encodeURIComponent(chunks[i]));
     currentAudio = a;
     let played = false, done = false;
     const bad = () => {
@@ -201,14 +223,18 @@ function engineOnline(chunks, token, onEnd, onFail){
       if (i === 0) onFail();           // first piece failed -> try next engine
       else { i++; next(); }            // later piece failed -> skip it
     };
-    a.onplaying = () => { played = true; if (i === 0) setEngine('🌐 ಆನ್‌ಲೈನ್ ಕನ್ನಡ ಧ್ವನಿ ಬಳಕೆಯಲ್ಲಿದೆ', true); };
+    a.onplaying = () => { played = true; if (i === 0) setEngine('🌐 ಆನ್‌ಲೈನ್ ಕನ್ನಡ ಧ್ವನಿ ಬಳಕೆಯಲ್ಲಿದೆ (' + label + ')', true); };
     a.onended = () => { if (done) return; done = true; i++; next(); };
-    a.onerror = bad;
-    a.play().catch(bad);
+    a.onerror = () => { log(label + ': audio error code ' + (a.error && a.error.code)); bad(); };
+    a.play().catch(e => { log(label + ': play() blocked - ' + (e && e.name)); bad(); });
     setTimeout(() => { if (!played && token === speakToken) { try { a.pause(); } catch(e) {} bad(); } }, 4000);
   }
   next();
-}
+}; }
+
+const engineOnlineA = makeOnline('google-A', q => 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=kn&q=' + q);
+const engineOnlineB = makeOnline('google-B', q => 'https://translate.google.com/translate_tts?ie=UTF-8&client=gtx&tl=kn&q=' + q);
+const engineOnlineC = makeOnline('google-C', q => 'https://translate.googleapis.com/translate_tts?ie=UTF-8&client=gtx&tl=kn&q=' + q);
 
 // Engine 3: browser default voice with kn-IN tag
 function engineGeneric(chunks, token, onEnd, onFail){
@@ -233,16 +259,18 @@ function speakKannada(text, onEnd){
   // small delay after cancel() - Chrome drops speech started instantly after cancel
   setTimeout(() => {
     if (token !== speakToken) return;
-    const engines = [engineDevice, engineOnline, engineGeneric];
+    const engines = [['phone-voice',engineDevice],['google-A',engineOnlineA],['google-B',engineOnlineB],['google-C',engineOnlineC],['default-voice',engineGeneric]];
     let n = 0;
     function tryNext(){
       if (token !== speakToken) return;
       if (n >= engines.length) {
+        log('ALL VOICE ENGINES FAILED');
         setEngine('❌ ಧ್ವನಿ ಬರುತ್ತಿಲ್ಲ. Settings > Language > Text-to-speech > Google > Install voice data > Kannada. ಮೀಡಿಯಾ ವಾಲ್ಯೂಮ್ ಕೂಡ ಪರಿಶೀಲಿಸಿ.', false);
         if (onEnd) onEnd();
         return;
       }
-      engines[n++](chunks, token, onEnd, tryNext);
+      log('trying: ' + engines[n][0]);
+      engines[n++][1](chunks, token, onEnd, tryNext);
     }
     tryNext();
   }, 150);
@@ -301,7 +329,8 @@ function listenNow(){
     setTimeout(() => submitComplaint(true), 1300);
   };
   rec.onend = () => showListening(false);
-  rec.onerror = () => {
+  rec.onerror = ev => {
+    log('mic error: ' + (ev && ev.error));
     showListening(false);
     speakKannada("ಕ್ಷಮಿಸಿ, ನಿಮ್ಮ ಮಾತು ಕೇಳಿಸಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮೈಕ್ ಬಟನ್ ಒತ್ತಿ ಮತ್ತೆ ಹೇಳಿ.");
   };
@@ -328,11 +357,17 @@ function beginWelcome(){
 }
 
 window.addEventListener('load', () => {
+  checkEnvironment();
   // Best-effort: works only if the browser already allows sound
   try {
     if (navigator.userActivation && navigator.userActivation.hasBeenActive) beginWelcome();
   } catch(e) {}
 });
+
+function testVoice(){
+  log('--- test ---');
+  speakKannada('ನಮಸ್ಕಾರ, ಇದು ಧ್ವನಿ ಪರೀಕ್ಷೆ.');
+}
 
 function speakText(){
   const t = document.getElementById('text').value.trim();
